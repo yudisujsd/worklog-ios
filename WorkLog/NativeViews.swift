@@ -135,7 +135,7 @@ struct TodayView: View {
                     }
                     GlassCard { VStack(alignment: .leading, spacing: 12) { HStack { Text("本月目标"); Spacer(); Text(hours(store.state["month"]["target"].double)).foregroundStyle(.secondary) }; ProgressView(value: min(1, store.state["month"]["hours"].double / max(1, store.state["month"]["target"].double))).tint(.blue); HStack { Text("应发合计").foregroundStyle(.secondary); Spacer(); Text(money(store.state["month"]["net"].double)).fontWeight(.semibold) } }.font(.subheadline) }
                     Button { feedback(.soft); withAnimation(.spring(response: 0.25)) { pulse = true }; Task { _ = await store.mutate("/api/moyu", body: [:]); pulse = false } } label: { Label("休息一下 · 今日 \(store.state["moyu"]["today"].int) 次", systemImage: "cup.and.saucer.fill").frame(maxWidth: .infinity).padding(16).background(.regularMaterial, in: Capsule()).scaleEffect(pulse ? 1.06 : 1) }.buttonStyle(PressStyle()).disabled(store.busy)
-                }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
+                }.padding(20).padding(.bottom, 24).frame(maxWidth: 700).frame(maxWidth: .infinity)
             }.navigationTitle("今日").background(Color(uiColor: .systemGroupedBackground).opacity(0.4)).refreshable { await store.refresh() }.toolbar { Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") } }.confirmationDialog("确认下班打卡？", isPresented: $confirmOut, titleVisibility: .visible) { Button("确认下班") { Task { _ = await store.mutate("/api/punch", body: ["action":"out"]) } } } message: { Text("将按服务器规则结算工时、休息时间和收入。") }
         }.onReceive(ticker) { _ in Task { await store.refresh() } }
     }

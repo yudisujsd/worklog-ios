@@ -36,7 +36,8 @@ struct RecordsView: View {
                     }
                     if store.state["leaves"].array.isEmpty { Label("还没有请假记录", systemImage: "leaf").foregroundStyle(.secondary) }
                 }
-            }.listStyle(.insetGrouped).navigationTitle("记录").animation(.spring(response: 0.35), value: category)
+                Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+            }.listStyle(.insetGrouped).safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 104) }.navigationTitle("记录").animation(.spring(response: 0.35), value: category)
                 .toolbar { Menu { Button { editor = EditorTarget(kind: .shift) } label: { Label("补打卡", systemImage: "clock.badge.checkmark") }; Button { editor = EditorTarget(kind: .leave) } label: { Label("记请假 / 调休", systemImage: "leaf") } } label: { Image(systemName: "plus.circle.fill") } }
                 .refreshable { await store.refresh() }
                 .sheet(item: $editor) { RecordEditor(target: $0) }
@@ -131,7 +132,7 @@ struct CalendarScreen: View {
                         let m = store.monthData["month"]
                         VStack(spacing: 8) { row("工时 / 出勤", h(m["hours"].double) + " · \(m["days"].int) 天"); Divider(); row("加班 / 加班费", h(m["ot"].double) + " · " + yen(m["ot_pay"].double)); row("工作日加班", h(m["ot_workday"].double)); row("周末加班", h(m["ot_weekend"].double)); row("节假日加班", h(m["ot_holiday"].double)); Divider(); row("请假扣款", yen(m["deduct"].double)); row("应发合计", yen(m["net"].double)); if m["proj"].double > 0 { row("月末预计", yen(m["proj"].double)) } }
                     }
-                }.padding(20).frame(maxWidth: 700).frame(maxWidth: .infinity)
+                }.padding(20).padding(.bottom, 24).frame(maxWidth: 700).frame(maxWidth: .infinity)
             }.navigationTitle("日历").task(id: monthKey) { await store.loadMonth(monthKey) }.refreshable { await store.loadMonth(monthKey) }.sheet(item: $editor, onDismiss: { Task { await store.loadMonth(monthKey) } }) { RecordEditor(target: $0) }
         }
     }
@@ -153,7 +154,8 @@ struct ProfileView: View {
                 Section { Label("晚于18:00另扣晚餐30分钟", systemImage: "fork.knife"); Label("工时按半小时向下取整", systemImage: "clock"); Label("服务器负责最终结算", systemImage: "checkmark.shield") }.font(.caption).foregroundStyle(.secondary)
                 Section { Button("退出登录", role: .destructive) { confirmLogout = true } }
                 Section { Text("工时 2.0 · 原生版").frame(maxWidth: .infinity).font(.caption).foregroundStyle(.secondary) }.listRowBackground(Color.clear)
-            }.navigationTitle("我的").confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { Task { await store.logout() } } }.sheet(isPresented: $settings) { SettingsEditor() }.sheet(item: $exportFile) { ActivitySheet(url: $0.url) }
+                Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
+            }.listStyle(.insetGrouped).safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 104) }.navigationTitle("我的").confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { Task { await store.logout() } } }.sheet(isPresented: $settings) { SettingsEditor() }.sheet(item: $exportFile) { ActivitySheet(url: $0.url) }
         }
     }
 }
