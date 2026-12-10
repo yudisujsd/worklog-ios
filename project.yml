@@ -1,0 +1,28 @@
+name: WorkLog
+options:
+  bundleIdPrefix: com.worklog
+  deploymentTarget:
+    iOS: "16.0"
+settings:
+  base:
+    SWIFT_VERSION: "5.0"
+    CODE_SIGNING_ALLOWED: NO
+    CODE_SIGNING_REQUIRED: NO
+    TARGETED_DEVICE_FAMILY: "1,2"
+targets:
+  WorkLog:
+    type: application
+    platform: iOS
+    sources:
+      - path: WorkLog
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.worklog.mobile
+        PRODUCT_NAME: WorkLog
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: WorkLog/Info.plist
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        MARKETING_VERSION: "1.0.0"
+        CURRENT_PROJECT_VERSION: "1"
+    scheme:
+      gatherCoverageData: false

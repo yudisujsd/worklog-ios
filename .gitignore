@@ -1,0 +1,10 @@
+build/
+output/
+*.xcodeproj/
+.DS_Store
+*.p12
+*.pfx
+*.mobileprovision
+*.cer
+*.key
+.env
