@@ -33,13 +33,12 @@ struct WorkLogRootView: View {
         ZStack {
             LinearGradient(colors: [Color.blue.opacity(0.12), Color(uiColor: .systemGroupedBackground), Color.purple.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
             if store.authenticated {
-                TabView(selection: $tab) {
-                    TodayView().tabItem { Label("今日", systemImage: "clock.fill") }.tag(0)
-                    RecordsView().tabItem { Label("记录", systemImage: "list.bullet.rectangle") }.tag(1)
-                    CalendarScreen().tabItem { Label("日历", systemImage: "calendar") }.tag(2)
-                    ProfileView().tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
+                ZStack {
+                    TodayView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                    RecordsView().opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
+                    CalendarScreen().opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
+                    ProfileView().opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3).accessibilityHidden(tab != 3)
                 }
-                .toolbar(.hidden, for: .tabBar)
                 .safeAreaInset(edge: .bottom, spacing: 0) {
                     FloatingGlassNavigation(selection: $tab)
                         .padding(.horizontal, 18)
