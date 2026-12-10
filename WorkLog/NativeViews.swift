@@ -38,7 +38,15 @@ struct WorkLogRootView: View {
                     RecordsView().tabItem { Label("记录", systemImage: "list.bullet.rectangle") }.tag(1)
                     CalendarScreen().tabItem { Label("日历", systemImage: "calendar") }.tag(2)
                     ProfileView().tabItem { Label("我的", systemImage: "person.crop.circle.fill") }.tag(3)
-                }.transition(.opacity.combined(with: .scale(scale: 0.98)))
+                }
+                .toolbar(.hidden, for: .tabBar)
+                .safeAreaInset(edge: .bottom, spacing: 0) {
+                    FloatingGlassNavigation(selection: $tab)
+                        .padding(.horizontal, 18)
+                        .padding(.top, 10)
+                        .padding(.bottom, 6)
+                }
+                .transition(.opacity.combined(with: .scale(scale: 0.98)))
             } else { LoginScreen().transition(.opacity) }
             if !store.toast.isEmpty {
                 VStack { Label(store.toast, systemImage: "checkmark.circle.fill").font(.subheadline.weight(.semibold)).padding(.horizontal, 20).padding(.vertical, 12).background(.ultraThinMaterial, in: Capsule()).shadow(radius: 12); Spacer() }.padding(.top, 8).allowsHitTesting(false).transition(.move(edge: .top).combined(with: .opacity))
