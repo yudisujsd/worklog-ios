@@ -1,59 +1,29 @@
-# 工时 iOS App
+# 工时 2.0 · SwiftUI 原生版
 
-只封装工时网页，入口：https://103-207-68-48.sslip.io:9449/ 。最低 iOS 16，支持 iPhone / iPad。
+最低 iOS 16，支持 iPhone/iPad。原生 SwiftUI 页面直接连接现有 API： https://103-207-68-48.sslip.io:9449/ 。不是使用 WebView 展示主界面。
 
-本工程不含任何服务器密码、GitHub 密码、证书或私钥。App 内使用工时系统自己的账号登录。
+## 核心功能
 
-## 第一步：上传 GitHub
+- 今日：有效工时动态圆环、实时收入估算、上下班确认、休息记录、月度数据。
+- 记录：打卡及请假列表、补卡、原生编辑表单、删除确认。
+- 日历：月份与日期选择、日明细、工作日/周末/节假日分类加班。
+- 我的：系统/浅色/深色外观、薪资考勤设置、当月 Excel 报表分享、退出登录。
+- 按压弹簧动画、页面进入动画、日期切换动画、原生弹层与触感反馈。
+- 登录 Cookie 持久化到设备 Keychain，不保存账号密码；正常校验 HTTPS，未设置证书绕过。
+- 工时与工资最终结算由现有服务器负责，沿用晚于18:00扣晚餐30分钟及半小时取整规则。实时收入是估算值。
 
-1. 自己登录 GitHub，新建仓库，例如 `worklog-ios`（建议 Private）。
-2. 解压工程压缩包，打开 `worklog-ios-package` 文件夹。
-3. 在仓库首页选择 **Add file → Upload files**，上传该文件夹里面的内容。仓库根目录应直接包含 `project.yml`、`WorkLog` 文件夹和 `README.md`，不要再套一层文件夹。
-4. **务必上传隐藏目录 `.github`**，其中含构建配置。Windows 文件资源管理器可启用“查看 → 显示 → 隐藏的项目”。不要只上传这个 ZIP，GitHub 不会自动解压运行。
-5. 如果网页拖拽没有上传 `.github`，在 GitHub 选择 **Add file → Create new file**，文件名输入 `.github/workflows/build-ios.yml`，将工程里同名文件全文复制进去，然后 Commit changes。
-6. 确认仓库页面可打开 `.github/workflows/build-ios.yml`。
+网页中的成员管理、邀请、备份恢复、推送管理及年度热力图暂未移植。iOS 后台挂起不影响服务器上的打卡记录，但本 App 不承诺后台常驻和原生推送。首次安装需要登录，不继承旧 WebView/Safari 的登录 Cookie。
 
-也可在本地安装 Git 后，在工程目录执行以下命令（把 YOUR_REPOSITORY 替换为仓库链接；通过 GitHub 官方浏览器授权，不要把密码写进命令）：
+## 云构建
 
-```sh
-git init
-git add .
-git commit -m "Add WorkLog iOS app"
-git branch -M main
-git remote add origin YOUR_REPOSITORY
-git push -u origin main
-```
+工程根目录包含 `project.yml`、`WorkLog` 及隐藏的 `.github/workflows/build-ios.yml`。上传仓库后，进入 Actions → Build unsigned WorkLog IPA → Run workflow。工作流使用 macOS runner 与 XcodeGen 生成 Xcode 工程，再编译真机 arm64 目标，上传未签名 IPA。
 
-## 第二步：云构建 IPA
+下载 Artifacts 中的 WorkLog-unsigned-IPA，解压后将 IPA 导入全能签，使用自己的有效证书及匹配描述文件签名。默认 Bundle ID 为 `com.worklog.mobile`；固定 App ID 的描述文件需调整为匹配标识。保持同一标识才能覆盖更新。不要把团队 ID 当作 Bundle ID。
 
-1. 打开仓库的 **Actions** 页面。若 GitHub 要求启用工作流，点击启用。
-2. 选择 **Build unsigned WorkLog IPA**。
-3. 点击 **Run workflow → Run workflow**。
-4. 等待任务结束，出现绿色对勾后，打开该次运行。
-5. 在页面下方 **Artifacts** 下载 **WorkLog-unsigned-IPA**。
-6. 解压下载包，获得 `WorkLog-unsigned.ipa` 和校验文件。若失败，请保留 Actions 的错误日志用于定位。
+本仓库不含密码、证书或私钥。不要将 `.p12`、`.mobileprovision`、服务器密码上传 GitHub。GitHub macOS runner 的费用与额度以账户和平台规则为准，工作流只手动触发。
 
-构建使用 GitHub 的 macOS runner，额度和费用以你的账户及 GitHub 当时规则为准。本工程不会自动触发 push 构建，仅手动运行时构建。
+## 验证
 
-## 第三步：用全能签签名安装
+2.0 已通过 GitHub macOS/Xcode 真机目标编译。编译通过不等于真机交互验证；首次签名安装后应核对登录、打卡、月份切换、表单保存、报表导出及动画。请使用正常账号测试，涉及真实记录的操作会写入服务器。
 
-1. 将 `WorkLog-unsigned.ipa` 导入手机全能签。
-2. 选择自己的证书和与之匹配的描述文件，按需调整 Bundle ID，然后签名安装。
-3. 默认 Bundle ID 为 `com.worklog.mobile`。若描述文件只允许固定 App ID，签名时需要改成匹配的标识。不要把团队 ID 当成 Bundle ID。
-4. 未签名 IPA 无法直接安装。签名工具显示“证书有效、支持本机”仅代表当时检查结果，最终能否安装仍取决于证书、描述文件、设备范围和 Apple 校验状态。
-
-## 功能和限制
-
-- WebKit 持久化数据存储：保持 Cookie 登录；首次安装需要重新登录，不能继承 Safari 的 Cookie。
-- 同站点页面留在 App 内；外部 HTTP/HTTPS 链接使用系统浏览器打开。
-- 加载提示、下拉刷新、错误重试、网页进程终止后自动重载。
-- 使用 WebKit 下载会话导出报表，完成后弹出“存储到文件”选择器。
-- 使用标准 HTTPS 校验，无忽略证书错误逻辑，也没有放宽 ATS。入口使用与当前证书匹配的域名，不是裸 IP。
-- 后台挂起由 iOS 管理，不提供后台持续执行或原生推送。工时的真实结算与记录由服务器负责。
-- 页面由服务器提供，页面更新通常不用重装。更换入口需修改 `WorkLog/WebViewController.swift` 中的 `home`。
-- 包内 App 图标已生成；启动时显示系统背景，随后显示网页。没有广告和第三方统计 SDK。
-- 若服务器续期失败或域名不再可用，需修复 HTTPS 服务后才能连接。
-
-## 验证状态
-
-本交付环境为 Windows，已校验文件结构、Info.plist、图标及云构建打包逻辑，并验证入口 HTTPS 正常。尚未在 Xcode 编译或 iPhone 真机测试；首次 GitHub Actions 构建是编译验证步骤，不能将工程包称作已经构建成功的 IPA。
+`AppDelegate.swift` 启动 `WorkLogRootView`，`NativeViews.swift` 和 `DetailViews.swift` 提供原生 UI，`WorkLogStore.swift` 提供 API/Keychain 会话层。旧 `WebViewController.swift` 已从构建源排除。
