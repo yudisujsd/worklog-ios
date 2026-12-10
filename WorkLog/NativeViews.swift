@@ -33,13 +33,16 @@ struct WorkLogRootView: View {
         ZStack {
             LinearGradient(colors: [Color.blue.opacity(0.12), Color(uiColor: .systemGroupedBackground), Color.purple.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
             if store.authenticated {
-                ZStack {
-                    TodayView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
-                    RecordsView().opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
-                    CalendarScreen().opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
-                    ProfileView().opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3).accessibilityHidden(tab != 3)
-                }
-                .safeAreaInset(edge: .bottom, spacing: 0) {
+                VStack(spacing: 0) {
+                    ZStack {
+                        TodayView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)
+                        RecordsView().opacity(tab == 1 ? 1 : 0).allowsHitTesting(tab == 1).accessibilityHidden(tab != 1)
+                        CalendarScreen().opacity(tab == 2 ? 1 : 0).allowsHitTesting(tab == 2).accessibilityHidden(tab != 2)
+                        ProfileView().opacity(tab == 3 ? 1 : 0).allowsHitTesting(tab == 3).accessibilityHidden(tab != 3)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .clipped()
+                    // The dock is a layout sibling, never an overlay on scroll content.
                     FloatingGlassNavigation(selection: $tab)
                         .padding(.horizontal, 18)
                         .padding(.top, 10)

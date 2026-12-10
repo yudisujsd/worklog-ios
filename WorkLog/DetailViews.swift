@@ -37,7 +37,7 @@ struct RecordsView: View {
                     if store.state["leaves"].array.isEmpty { Label("还没有请假记录", systemImage: "leaf").foregroundStyle(.secondary) }
                 }
                 Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
-            }.listStyle(.insetGrouped).safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 104) }.navigationTitle("记录").animation(.spring(response: 0.35), value: category)
+            }.listStyle(.insetGrouped).navigationTitle("记录").animation(.spring(response: 0.35), value: category)
                 .toolbar { Menu { Button { editor = EditorTarget(kind: .shift) } label: { Label("补打卡", systemImage: "clock.badge.checkmark") }; Button { editor = EditorTarget(kind: .leave) } label: { Label("记请假 / 调休", systemImage: "leaf") } } label: { Image(systemName: "plus.circle.fill") } }
                 .refreshable { await store.refresh() }
                 .sheet(item: $editor) { RecordEditor(target: $0) }
@@ -155,7 +155,7 @@ struct ProfileView: View {
                 Section { Button("退出登录", role: .destructive) { confirmLogout = true } }
                 Section { Text("工时 2.0 · 原生版").frame(maxWidth: .infinity).font(.caption).foregroundStyle(.secondary) }.listRowBackground(Color.clear)
                 Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
-            }.listStyle(.insetGrouped).safeAreaInset(edge: .bottom, spacing: 0) { Color.clear.frame(height: 104) }.navigationTitle("我的").confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { Task { await store.logout() } } }.sheet(isPresented: $settings) { SettingsEditor() }.sheet(item: $exportFile) { ActivitySheet(url: $0.url) }
+            }.listStyle(.insetGrouped).navigationTitle("我的").confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { Task { await store.logout() } } }.sheet(isPresented: $settings) { SettingsEditor() }.sheet(item: $exportFile) { ActivitySheet(url: $0.url) }
         }
     }
 }
