@@ -32,7 +32,19 @@ struct WorkLogRootView: View {
     var body: some View {
         ZStack {
             LinearGradient(colors: [Color.blue.opacity(0.12), Color(uiColor: .systemGroupedBackground), Color.purple.opacity(0.04)], startPoint: .topLeading, endPoint: .bottomTrailing).ignoresSafeArea()
-            if store.authenticated {
+            if store.restoringSession || store.startupFailed {
+                VStack(spacing: 20) {
+                    Image(systemName: "clock.fill").font(.system(size: 48)).foregroundStyle(.blue.gradient)
+                    Text("工时").font(.largeTitle.bold())
+                    if store.startupFailed {
+                        Text("暂时无法连接服务器").foregroundStyle(.secondary)
+                        Button("重新连接") { Task { await store.bootstrap() } }.buttonStyle(.borderedProminent)
+                    } else {
+                        ProgressView().controlSize(.regular)
+                        Text("正在恢复会话").font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else if store.authenticated {
                 VStack(spacing: 0) {
                     ZStack {
                         TodayView().opacity(tab == 0 ? 1 : 0).allowsHitTesting(tab == 0).accessibilityHidden(tab != 0)

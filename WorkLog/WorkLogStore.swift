@@ -82,6 +82,8 @@ final class WorkLogStore: ObservableObject {
     @Published var state = J()
     @Published var monthData = J()
     @Published var authenticated = false
+    @Published var restoringSession = true
+    @Published var startupFailed = false
     @Published var loading = false
     @Published var busy = false
     @Published var error = ""
@@ -127,8 +129,10 @@ final class WorkLogStore: ObservableObject {
     /// Restore only this service's Keychain cookies, then require whoami.uid > 0.
     func bootstrap() async {
         guard !busy else { return }
+        restoringSession = true
+        startupFailed = false
         beginLoading()
-        defer { endLoading() }
+        defer { endLoading(); restoringSession = false }
         error = ""
         if !didRestoreCookies { restoreCookies(); didRestoreCookies = true }
         do {
@@ -140,6 +144,11 @@ final class WorkLogStore: ObservableObject {
             authenticated = true
             await refresh()
         } catch {
+            if case APIError.unauthorized = error {
+                startupFailed = false
+            } else {
+                startupFailed = true
+            }
             report(error)
         }
     }
