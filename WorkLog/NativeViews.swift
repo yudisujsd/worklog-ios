@@ -78,6 +78,7 @@ struct WorkLogRootView: View {
         }
         .onChange(of: tab) { _ in feedback(.soft) }
         .onChange(of: scenePhase) { phase in if phase == .active && store.authenticated { Task { await store.refresh() } } }
+        .onReceive(NotificationCenter.default.publisher(for: Notification.Name("WorkLogOpenToday"))) { _ in tab = 0 }
         .onOpenURL { url in if url.scheme == "worklog" && url.host == "today" { tab = 0 } }
         .task { await store.bootstrap(); await ReminderManager.shared.reconcile(state: store.state) }
         .alert("操作提示", isPresented: Binding(get: { !store.error.isEmpty }, set: { if !$0 { store.error = "" } })) { Button("好") { store.error = "" } } message: { Text(store.error) }
