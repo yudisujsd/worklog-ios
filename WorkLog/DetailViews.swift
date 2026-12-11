@@ -20,28 +20,88 @@ struct ShiftItemView: View {
 struct RecordsView: View {
     @EnvironmentObject var store: WorkLogStore
     @State private var category = 0
+    @State private var month = Date()
+    @State private var search = ""
+    @State private var filter = 0
+    @State private var data = J()
+    @State private var loading = false
+    @State private var failed = false
+    @State private var loadedDataKey = ""
     @State private var editor: EditorTarget?
+    @State private var detail: ShiftDetailTarget?
+    private var monthKey: String { ds(month, "yyyy-MM") }
+    private var requestKey: String { "\(store.state["user"]["id"].int)-\(monthKey)" }
+    private var records: [J] {
+        guard loadedDataKey == requestKey else { return [] }
+        return data[category == 0 ? "shifts" : "leaves"].array.filter { item in
+            let term = search.trimmingCharacters(in: .whitespacesAndNewlines)
+            let matches = term.isEmpty || (item["date"].string + " " + item["note"].string + " " + item["kind"].string).localizedCaseInsensitiveContains(term)
+            let status = category != 0 || filter == 0 || (filter == 1 && item["manual"].bool) || (filter == 2 && item["open"].bool)
+            return matches && status
+        }
+    }
     var body: some View {
         NavigationStack {
             List {
-                Picker("记录类型", selection: $category) { Text("打卡记录").tag(0); Text("请假 / 调休").tag(1) }.pickerStyle(.segmented).listRowBackground(Color.clear).listRowSeparator(.hidden)
-                if category == 0 {
-                    ForEach(Array(store.state["shifts"].array.enumerated()), id: \.offset) { _, s in
-                        Button { editor = EditorTarget(kind: .shift, record: s) } label: { ShiftItemView(shift: s) }.tint(.primary)
+                Section {
+                    HStack {
+                        Button { move(-1) } label: { Image(systemName: "chevron.left").padding(8) }.buttonStyle(.borderless).accessibilityLabel("上个月")
+                        Spacer()
+                        Text(monthKey).font(.headline).monospacedDigit()
+                        Spacer()
+                        Button { move(1) } label: { Image(systemName: "chevron.right").padding(8) }.buttonStyle(.borderless).accessibilityLabel("下个月")
                     }
-                    if store.state["shifts"].array.isEmpty { Label("还没有打卡记录", systemImage: "clock.badge.questionmark").foregroundStyle(.secondary) }
-                } else {
-                    ForEach(Array(store.state["leaves"].array.enumerated()), id: \.offset) { _, l in
-                        Button { editor = EditorTarget(kind: .leave, record: l) } label: { VStack(alignment: .leading, spacing: 8) { HStack { Text(l["kind"].string).fontWeight(.semibold); Spacer(); Text(h(l["hours"].double)) }; Text(l["date"].string + "  " + l["note"].string).font(.caption).foregroundStyle(.secondary) }.padding(.vertical, 8) }.tint(.primary)
+                    Picker("记录类型", selection: $category) { Text("打卡").tag(0); Text("请假 / 调休").tag(1) }.pickerStyle(.segmented)
+                    if category == 0 {
+                        Picker("筛选", selection: $filter) { Text("全部").tag(0); Text("手动补卡").tag(1); Text("未结束").tag(2) }.pickerStyle(.segmented)
                     }
-                    if store.state["leaves"].array.isEmpty { Label("还没有请假记录", systemImage: "leaf").foregroundStyle(.secondary) }
+                }
+                if loading { HStack { ProgressView(); Text("正在加载 \(monthKey)…").foregroundStyle(.secondary) } }
+                else if failed { Button("加载失败，点击重试") { Task { await reload() } } }
+                else {
+                    Section("\(records.count) 条记录") {
+                        if records.isEmpty { Label("没有符合条件的记录", systemImage: "magnifyingglass").foregroundStyle(.secondary) }
+                        ForEach(Array(records.enumerated()), id: \.offset) { _, item in
+                            if category == 0 {
+                                Button { detail = ShiftDetailTarget(shift: item) } label: { ShiftItemView(shift: item) }.tint(.primary)
+                            } else {
+                                Button { editor = EditorTarget(kind: .leave, record: item) } label: {
+                                    VStack(alignment: .leading, spacing: 8) {
+                                        HStack { Text(item["kind"].string).fontWeight(.semibold); Spacer(); Text(h(item["hours"].double)) }
+                                        Text(item["date"].string + "  " + item["note"].string).font(.caption).foregroundStyle(.secondary)
+                                    }.padding(.vertical, 8)
+                                }.tint(.primary)
+                            }
+                        }
+                    }
                 }
                 Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
-            }.listStyle(.insetGrouped).navigationTitle("记录").animation(.spring(response: 0.35), value: category)
-                .toolbar { Menu { Button { editor = EditorTarget(kind: .shift) } label: { Label("补打卡", systemImage: "clock.badge.checkmark") }; Button { editor = EditorTarget(kind: .leave) } label: { Label("记请假 / 调休", systemImage: "leaf") } } label: { Image(systemName: "plus.circle.fill") } }
-                .refreshable { await store.refresh() }
-                .sheet(item: $editor) { RecordEditor(target: $0) }
+            }
+            .listStyle(.insetGrouped).navigationTitle("记录")
+            .searchable(text: $search, prompt: "搜索日期、备注或类型")
+            .toolbar {
+                Menu {
+                    Button { editor = EditorTarget(kind: .shift, initialDate: monthKey + "-01") } label: { Label("补打卡", systemImage: "clock.badge.checkmark") }
+                    Button { editor = EditorTarget(kind: .leave, initialDate: monthKey + "-01") } label: { Label("记请假 / 调休", systemImage: "leaf") }
+                } label: { Image(systemName: "plus.circle.fill") }
+            }
+            .task(id: requestKey) { await reload() }
+            .refreshable { await reload() }
+            .sheet(item: $editor, onDismiss: { Task { await reload() } }) { RecordEditor(target: $0) }
+            .sheet(item: $detail, onDismiss: { Task { await reload() } }) { ShiftSalaryDetailView(initialShift: $0.shift) }
         }
+    }
+    @MainActor private func reload() async {
+        let requested = monthKey
+        let identity = requestKey
+        loading = true; failed = false; data = J(); loadedDataKey = ""
+        let result = await store.fetchMonth(requested)
+        guard !Task.isCancelled, requestKey == identity else { return }
+        data = result ?? J(); loadedDataKey = identity; failed = result == nil; loading = false
+    }
+    private func move(_ amount: Int) {
+        var calendar = Calendar(identifier: .gregorian); calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        month = calendar.date(byAdding: .month, value: amount, to: month) ?? month
     }
 }
 struct EditorTarget: Identifiable {
@@ -150,10 +210,14 @@ struct ProfileView: View {
             List {
                 Section { HStack(spacing: 16) { Image(systemName: "person.crop.circle.fill").font(.system(size: 52)).foregroundStyle(.blue.gradient); VStack(alignment: .leading, spacing: 6) { Text(store.state["user"]["name"].string).font(.title3.bold()); Text("每一份付出，都有记录").font(.caption).foregroundStyle(.secondary) } }.padding(.vertical, 14) }
                 Section("个性化") { Picker("外观", selection: $appearance) { Text("跟随系统").tag("auto"); Text("浅色").tag("light"); Text("深色").tag("dark") }; Button { settings = true } label: { Label("薪资与考勤设置", systemImage: "slider.horizontal.3") } }
+                Section("工具") {
+                    NavigationLink { PayrollReconciliationView() } label: { Label("实发工资核对", systemImage: "banknote") }
+                    NavigationLink { RemindersSettingsView() } label: { Label("打卡提醒", systemImage: "bell.badge") }
+                }
                 Section("数据") { Button { Task { if let url = await store.export(ds(Date(), "yyyy-MM")) { exportFile = ShareFile(url: url) } } } label: { Label("导出本月报表", systemImage: "square.and.arrow.up") }; Button { Task { await store.refresh() } } label: { Label("刷新数据", systemImage: "arrow.clockwise") } }
                 Section { Label("晚于18:00另扣晚餐30分钟", systemImage: "fork.knife"); Label("工时按半小时向下取整", systemImage: "clock"); Label("服务器负责最终结算", systemImage: "checkmark.shield") }.font(.caption).foregroundStyle(.secondary)
                 Section { Button("退出登录", role: .destructive) { confirmLogout = true } }
-                Section { Text("工时 2.0 · 原生版").frame(maxWidth: .infinity).font(.caption).foregroundStyle(.secondary) }.listRowBackground(Color.clear)
+                Section { Text("工时 \(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "") · 原生版").frame(maxWidth: .infinity).font(.caption).foregroundStyle(.secondary) }.listRowBackground(Color.clear)
                 Section { Color.clear.frame(height: 24).listRowBackground(Color.clear).listRowSeparator(.hidden) }
             }.listStyle(.insetGrouped).navigationTitle("我的").confirmationDialog("退出当前账号？", isPresented: $confirmLogout, titleVisibility: .visible) { Button("退出登录", role: .destructive) { Task { await store.logout() } } }.sheet(isPresented: $settings) { SettingsEditor() }.sheet(item: $exportFile) { ActivitySheet(url: $0.url) }
         }

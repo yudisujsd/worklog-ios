@@ -78,7 +78,8 @@ struct WorkLogRootView: View {
         }
         .onChange(of: tab) { _ in feedback(.soft) }
         .onChange(of: scenePhase) { phase in if phase == .active && store.authenticated { Task { await store.refresh() } } }
-        .task { await store.bootstrap() }
+        .onOpenURL { url in if url.scheme == "worklog" && url.host == "today" { tab = 0 } }
+        .task { await store.bootstrap(); await ReminderManager.shared.reconcile(state: store.state) }
         .alert("操作提示", isPresented: Binding(get: { !store.error.isEmpty }, set: { if !$0 { store.error = "" } })) { Button("好") { store.error = "" } } message: { Text(store.error) }
     }
 }
@@ -123,6 +124,19 @@ struct TodayView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 22) {
                     Text(store.state["today"].string + " · " + store.state["week"].string).font(.subheadline).foregroundStyle(.secondary)
+                    HStack(spacing: 8) {
+                        if store.loading { ProgressView().controlSize(.small) }
+                        Image(systemName: store.offline ? "wifi.slash" : "checkmark.icloud")
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(store.loading ? "正在同步 · 暂显示上次数据" : store.offline ? "离线缓存 · 只读" : "数据已同步").font(.caption.weight(.semibold))
+                            if let date = store.lastSync { Text("最近同步 " + date.formatted(date: .abbreviated, time: .standard)).font(.caption2) }
+                        }
+                        Spacer()
+                        Button("刷新") { Task { await store.refresh() } }.font(.caption).disabled(store.loading)
+                    }.foregroundStyle(.secondary)
+                    if store.state["shifts"].array.contains(where: { $0["open"].bool && $0["date"].string < store.state["today"].string }) {
+                        Label("上一班尚未结束，请核对记录；跨夜工作可继续计时。", systemImage: "exclamationmark.clock").font(.caption).foregroundStyle(.orange)
+                    }
                     GlassCard {
                         VStack(spacing: 22) {
                             HStack { Label(store.state["running"].bool ? "正在工作" : "准备开始", systemImage: store.state["running"].bool ? "circle.fill" : "sun.max.fill").font(.caption.weight(.semibold)).foregroundStyle(store.state["running"].bool ? .green : .blue); Spacer(); Text(store.state["user"]["name"].string).font(.subheadline).foregroundStyle(.secondary) }
@@ -159,7 +173,7 @@ struct TodayView: View {
         let e = store.state["earn"]
         guard store.state["running"].bool else { return (0, e["today_closed"].double) }
         // Server sample timestamp avoids using the phone timezone for the 18:00 rule.
-        let elapsed = max(0, date.timeIntervalSince(store.sampledAt))
+        let elapsed = store.offline ? 0 : max(0, date.timeIntervalSince(store.sampledAt))
         let raw = e["secs"].double + elapsed
         let dinner = e["start_min"].double + floor(raw / 60) > e["dinner_after_min"].double ? e["dinner_break_min"].double : 0
         let net = max(0, raw - (e["brk"].double + dinner) * 60)

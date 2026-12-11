@@ -1,6 +1,7 @@
 import Foundation
 import Combine
 import Security
+import CryptoKit
 
 /// Tolerant read/write JSON value. Missing/null fields resolve to an empty value,
 /// zero, false or [] through the convenience properties (never force unwrap).
@@ -89,6 +90,45 @@ final class WorkLogStore: ObservableObject {
     @Published var error = ""
     @Published var toast = ""
     @Published var sampledAt = Date()
+    @Published var offline = true
+    @Published var lastSync: Date?
+    private var cachedUID = 0
+    private var refreshing = false
+
+    private var cacheURL: URL {
+        FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("worklog-state-v1.json")
+    }
+    private var sessionFingerprint: String {
+        let value = (cookies.cookies ?? []).filter { owns($0) && $0.name == "wl_sess" }.map(\.value).sorted().joined()
+        return SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+    private func saveCache() {
+        guard rememberSession, state["user"]["id"].int > 0 || cachedUID > 0 else { return }
+        let uid = cachedUID > 0 ? cachedUID : state["user"]["id"].int
+        let payload: [String: Any] = ["uid": uid, "fingerprint": sessionFingerprint, "sampledAt": sampledAt.timeIntervalSince1970, "state": state.raw]
+        do {
+            try FileManager.default.createDirectory(at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+            let data = try JSONSerialization.data(withJSONObject: payload)
+            try data.write(to: cacheURL, options: [.atomic, .completeFileProtection])
+        } catch { /* A cache failure must not invalidate a confirmed server operation. */ }
+    }
+    private func restoreCache() {
+        guard (cookies.cookies ?? []).contains(where: { owns($0) && ($0.expiresDate ?? .distantFuture) > Date() }),
+              let data = try? Data(contentsOf: cacheURL),
+              let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              object["fingerprint"] as? String == sessionFingerprint,
+              let stamp = object["sampledAt"] as? Double, let uid = object["uid"] as? Int, uid > 0,
+              let saved = object["state"] as? [String: Any] else { return }
+        cachedUID = uid
+        state = J(saved)
+        sampledAt = Date(timeIntervalSince1970: stamp)
+        lastSync = sampledAt
+        authenticated = true
+        offline = true
+        restoringSession = false
+        WidgetBridge.update(state: state, sampledAt: sampledAt, stale: true)
+    }
+
 
     var settings: J { state["settings"] }
     private(set) var selectedMonth: String?
@@ -134,20 +174,26 @@ final class WorkLogStore: ObservableObject {
         beginLoading()
         defer { endLoading(); restoringSession = false }
         error = ""
-        if !didRestoreCookies { restoreCookies(); didRestoreCookies = true }
+        if !didRestoreCookies { restoreCookies(); didRestoreCookies = true; restoreCache() }
         do {
             let identity = try await json("/api/whoami")
             guard identity["uid"].int > 0 else {
                 clearAuthentication()
                 return
             }
+            if cachedUID > 0 && cachedUID != identity["uid"].int {
+                state = J(); monthData = J(); lastSync = nil
+                try? FileManager.default.removeItem(at: cacheURL)
+            }
+            cachedUID = identity["uid"].int
             authenticated = true
             await refresh()
         } catch {
             if case APIError.unauthorized = error {
                 startupFailed = false
             } else {
-                startupFailed = true
+                startupFailed = !authenticated
+                offline = true
             }
             report(error)
         }
@@ -161,6 +207,8 @@ final class WorkLogStore: ObservableObject {
         toast = ""
         // Avoid accidentally persisting a previous account while changing users.
         clearCookies()
+        try? FileManager.default.removeItem(at: cacheURL)
+        cachedUID = 0; lastSync = nil; offline = true
         rememberSession = remember
         didRestoreCookies = true
         authGeneration += 1
@@ -198,9 +246,10 @@ final class WorkLogStore: ObservableObject {
 
     /// Fetch state and refresh the previously selected calendar month, if any.
     func refresh() async {
-        guard authenticated else { return }
+        guard authenticated, !refreshing else { return }
+        refreshing = true
         beginLoading()
-        defer { endLoading() }
+        defer { endLoading(); refreshing = false }
         error = ""
         let generation = authGeneration
         do {
@@ -208,8 +257,38 @@ final class WorkLogStore: ObservableObject {
             guard generation == authGeneration, authenticated else { return }
             state = result
             sampledAt = Date()
+            lastSync = sampledAt
+            cachedUID = result["user"]["id"].int
+            offline = false
+            saveCache()
+            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: false)
             if let ym = selectedMonth { await loadMonth(ym) }
-        } catch { report(error) }
+        } catch {
+            offline = true
+            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: true)
+            report(error)
+        }
+    }
+
+    func fetchMonth(_ ym: String) async -> J? {
+        guard authenticated, validMonth(ym) else { return nil }
+        let uid = state["user"]["id"].int
+        let file = cacheURL.deletingLastPathComponent().appendingPathComponent("month-\(uid)-\(ym).json")
+        if offline {
+            if let data = try? Data(contentsOf: file), let value = try? JSONSerialization.jsonObject(with: data) { return J(value) }
+            error = "离线且此月份尚未缓存，请联网后重试"
+            return nil
+        }
+        let generation = authGeneration
+        do {
+            let result = try await json("/api/month", query: [URLQueryItem(name: "ym", value: ym)])
+            guard generation == authGeneration, authenticated else { return nil }
+            if rememberSession, let data = try? JSONSerialization.data(withJSONObject: result.raw) {
+                try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try? data.write(to: file, options: [.atomic, .completeFileProtection])
+            }
+            return result
+        } catch { report(error); return nil }
     }
 
     /// Calendar response: ym, shifts, leaves, month, prev. Does not replace state.
@@ -222,7 +301,7 @@ final class WorkLogStore: ObservableObject {
         error = ""
         let generation = authGeneration
         do {
-            let result = try await json("/api/month", query: [URLQueryItem(name: "ym", value: ym)])
+            guard let result = await fetchMonth(ym) else { return }
             guard generation == authGeneration, authenticated, selectedMonth == ym else { return }
             monthData = result
         } catch { report(error) }
@@ -234,6 +313,7 @@ final class WorkLogStore: ObservableObject {
     @discardableResult
     func mutate(_ path: String, body: [String: Any]) async -> Bool {
         guard authenticated, !busy else { return false }
+        guard !offline else { error = "当前为离线缓存，请联网刷新后再操作"; return false }
         busy = true
         defer { busy = false }
         error = ""
@@ -298,6 +378,11 @@ final class WorkLogStore: ObservableObject {
     private func clearAuthentication() {
         authGeneration += 1
         authenticated = false
+        offline = true
+        lastSync = nil
+        cachedUID = 0
+        try? FileManager.default.removeItem(at: cacheURL)
+        WidgetBridge.clear()
         state = J()
         monthData = J()
         selectedMonth = nil

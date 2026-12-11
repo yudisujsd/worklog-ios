@@ -17,6 +17,10 @@ targets:
       - path: WorkLog
         excludes:
           - WebViewController.swift
+      - path: Shared
+    dependencies:
+      - target: WorkLogWidget
+        embed: true
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: com.worklog.mobile
@@ -24,7 +28,28 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: WorkLog/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "2.1.3"
-        CURRENT_PROJECT_VERSION: "6"
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "7"
+        CODE_SIGN_ENTITLEMENTS: WorkLogWidget/WorkLog.entitlements
     scheme:
       gatherCoverageData: false
+  WorkLogWidget:
+    type: app-extension
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: WorkLogWidget
+        excludes:
+          - "*.entitlements"
+      - path: Shared
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.worklog.mobile.widget
+        PRODUCT_NAME: WorkLogWidget
+        GENERATE_INFOPLIST_FILE: NO
+        INFOPLIST_FILE: WorkLogWidget/Info.plist
+        CODE_SIGN_ENTITLEMENTS: WorkLogWidget/WorkLog.entitlements
+        APPLICATION_EXTENSION_API_ONLY: YES
+        SKIP_INSTALL: YES
+        MARKETING_VERSION: "2.2.0"
+        CURRENT_PROJECT_VERSION: "7"
