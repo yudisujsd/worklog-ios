@@ -261,6 +261,15 @@ final class WorkLogStore: ObservableObject {
             cachedUID = result["user"]["id"].int
             offline = false
             saveCache()
+            if rememberSession {
+                let uid = state["user"]["id"].int
+                let ym = state["month"]["ym"].string
+                if uid > 0, validMonth(ym) {
+                    let summary: [String: Any] = ["ym": ym, "shifts": state["shifts"].raw, "leaves": state["leaves"].raw, "month": state["month"].raw, "prev": state["prev"].raw]
+                    let url = cacheURL.deletingLastPathComponent().appendingPathComponent("month-\(uid)-\(ym).json")
+                    if let data = try? JSONSerialization.data(withJSONObject: summary) { try? data.write(to: url, options: [.atomic, .completeFileProtection]) }
+                }
+            }
             WidgetBridge.update(state: state, sampledAt: sampledAt, stale: false)
             if let ym = selectedMonth { await loadMonth(ym) }
         } catch {

@@ -85,7 +85,7 @@ struct RecordsView: View {
                     Button { editor = EditorTarget(kind: .leave, initialDate: monthKey + "-01") } label: { Label("记请假 / 调休", systemImage: "leaf") }
                 } label: { Image(systemName: "plus.circle.fill") }
             }
-            .task(id: requestKey) { await reload() }
+            .task(id: requestKey + (store.offline ? "-offline" : "-online")) { await reload() }
             .refreshable { await reload() }
             .sheet(item: $editor, onDismiss: { Task { await reload() } }) { RecordEditor(target: $0) }
             .sheet(item: $detail, onDismiss: { Task { await reload() } }) { ShiftSalaryDetailView(initialShift: $0.shift) }
