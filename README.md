@@ -1,29 +1,48 @@
-# 工时 2.0 · SwiftUI 原生版
+# 工时 2.2 · SwiftUI 原生版
 
-最低 iOS 16，支持 iPhone/iPad。原生 SwiftUI 页面直接连接现有 API： https://103-207-68-48.sslip.io:9449/ 。不是使用 WebView 展示主界面。
+支持 iOS 16 及以上、iPhone/iPad。使用 SwiftUI 原生页面连接现有工时 API：https://103-207-68-48.sslip.io:9449/ 。
 
-## 核心功能
+[下载最新版本](https://github.com/yudisujsd/worklog-ios/releases/latest) · [构建记录](https://github.com/yudisujsd/worklog-ios/actions)
 
-- 今日：有效工时动态圆环、实时收入估算、上下班确认、休息记录、月度数据。
-- 记录：打卡及请假列表、补卡、原生编辑表单、删除确认。
-- 日历：月份与日期选择、日明细、工作日/周末/节假日分类加班。
-- 我的：系统/浅色/深色外观、薪资考勤设置、当月 Excel 报表分享、退出登录。
-- 按压弹簧动画、页面进入动画、日期切换动画、原生弹层与触感反馈。
-- 登录 Cookie 持久化到设备 Keychain，不保存账号密码；正常校验 HTTPS，未设置证书绕过。
-- 工时与工资最终结算由现有服务器负责，沿用晚于18:00扣晚餐30分钟及半小时取整规则。实时收入是估算值。
+## 主要功能
 
-网页中的成员管理、邀请、备份恢复、推送管理及年度热力图暂未移植。iOS 后台挂起不影响服务器上的打卡记录，但本 App 不承诺后台常驻和原生推送。首次安装需要登录，不继承旧 WebView/Safari 的登录 Cookie。
+- 今日：动态工时圆环、实时收入估算、上下班确认、休息记录、月度汇总。
+- 原生玻璃胶囊导航，选中滑块、弹簧动画、按压反馈与深浅色适配；iOS 26及以上使用系统 Liquid Glass，旧系统使用系统模糊材质。
+- 首页缓存：启用保持登录后保存快照；启动恢复已有数据，标注同步中、离线和最近同步时间。离线只读，打卡和修改需联网确认。
+- 记录：按月浏览、搜索日期/备注/类型、筛选手动补卡和未结束班次；支持补卡、请假、调休、编辑与删除。
+- 班次结算明细：上下班、原休息、额外餐时、合计扣除、取整前后工时、正常工时折合金额与加班费。未结束班次标明待结算。
+- 日历：日期选择、每日记录，以及工作日/周末/节假日加班汇总。
+- 本地上下班提醒：设置时间和星期，首次开启请求系统通知权限；跨日未结束班次在首页提示核对。
+- 工资实发核对：每账号、每月记录到账金额、备注及应发快照，显示差额；仅保存在本机，不上传服务器。
+- WidgetKit 桌面小组件：小号/中号，显示工作状态、今日工时、本月累计及同步时间，点击进入首页。
+- 我的：薪资考勤设置、外观切换、当月 Excel 报表分享和退出登录。
 
-## 云构建
+## 数据与计算
 
-工程根目录包含 `project.yml`、`WorkLog` 及隐藏的 `.github/workflows/build-ios.yml`。上传仓库后，进入 Actions → Build unsigned WorkLog IPA → Run workflow。工作流使用 macOS runner 与 XcodeGen 生成 Xcode 工程，再编译真机 arm64 目标，上传未签名 IPA。
+工时与工资最终结算由现有服务器负责：晚于18:00结束（含跨夜）额外扣餐时30分钟，结算工时按半小时向下取整。实时收入为估算值。接口的 `raw_hours` 已扣除原休息与额外餐时，是取整前的净工时；月薪制不能把每日正常工时折合金额再累加到底薪。
 
-下载 Artifacts 中的 WorkLog-unsigned-IPA，解压后将 IPA 导入全能签，使用自己的有效证书及匹配描述文件签名。默认 Bundle ID 为 `com.worklog.mobile`；固定 App ID 的描述文件需调整为匹配标识。保持同一标识才能覆盖更新。不要把团队 ID 当作 Bundle ID。
+登录 Cookie 保存于设备 Keychain，不保存密码；缓存与实发核对采用本机文件保护。退出登录/会话失效会清除首页快照与小组件快照。离线只能查看已缓存月份。实发核对数据为设备本地记录，卸载或换机可能丢失。
 
-本仓库不含密码、证书或私钥。不要将 `.p12`、`.mobileprovision`、服务器密码上传 GitHub。GitHub macOS runner 的费用与额度以账户和平台规则为准，工作流只手动触发。
+提醒为固定时间的本机通知，不根据服务器状态判断是否漏卡，不自动打卡；是否展示受系统权限、专注模式等影响。小组件显示最近同步快照，不持续联网或在后台推算实时结算，旧数据会标注时间/过期状态。
 
-## 验证
+## 安装与小组件签名
 
-2.0 已通过 GitHub macOS/Xcode 真机目标编译。编译通过不等于真机交互验证；首次签名安装后应核对登录、打卡、月份切换、表单保存、报表导出及动画。请使用正常账号测试，涉及真实记录的操作会写入服务器。
+Release 附件是**未签名 IPA**，需使用有效证书和匹配描述文件在全能签或其他工具签名安装。覆盖更新请保持原签名标识并保留旧版，避免先卸载造成本地记录丢失。
 
-`AppDelegate.swift` 启动 `WorkLogRootView`，`NativeViews.swift` 和 `DetailViews.swift` 提供原生 UI，`WorkLogStore.swift` 提供 API/Keychain 会话层。旧 `WebViewController.swift` 已从构建源排除。
+- 主 App Bundle ID：`com.worklog.mobile`
+- 小组件扩展 Bundle ID：`com.worklog.mobile.widget`
+- 两个目标共用 App Group：`group.com.worklog.mobile`
+
+小组件需要同时签名主 App 和内嵌 `.appex`，使用各自匹配的 App ID/描述文件，并具有同一个已配置的 App Group 权限。更换标识时需同步调整工程、App Group 与两个描述文件。部分签名方式或描述文件不支持扩展/App Group；缺少共享权限时主 App 可用，但小组件可能无法显示同步数据。不要仅因编译通过就认为当前证书一定支持小组件。
+
+## 自行构建
+
+项目使用 XcodeGen：运行 `xcodegen generate --spec project.yml` 后编译 WorkLog scheme。GitHub Actions → Build unsigned WorkLog IPA → Run workflow 可手动构建；工作流选择 runner 已安装的较新 Xcode，生成包含扩展的未签名真机 IPA。
+
+核心目录：`WorkLog` 原生主程序，`Shared` 小组件快照模型，`WorkLogWidget` 扩展。旧 `WebViewController.swift` 已从编译源排除。不要上传证书、私钥、描述文件或服务器密码。
+
+## 验证与范围
+
+2.2.0（构建7）已通过 GitHub macOS/Xcode 真机目标编译，并检查 IPA 结构、主 App 与内嵌 WidgetKit 扩展版本。最终构建提交为 `6c9b43c`，构建记录：https://github.com/yudisujsd/worklog-ios/actions/runs/48698150798 。尚未完成真实 iPhone 的通知送达、离线恢复和小组件签名运行验证，安装后请核对。
+
+成员管理、邀请、服务器备份恢复、远程推送管理和年度热力图暂未移植。首次安装需要登录；会话恢复时不会提前显示登录表单。
