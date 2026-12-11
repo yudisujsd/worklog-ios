@@ -131,6 +131,40 @@ final class WorkLogStore: ObservableObject {
     }
 
 
+    @Published var widgetRemoteBusy = false
+    @Published var widgetRemoteMessage = ""
+    private var widgetDeviceID: String {
+        if let saved = UserDefaults.standard.string(forKey: "widget.device.id") { return saved }
+        let id = UUID().uuidString
+        UserDefaults.standard.set(id, forKey: "widget.device.id")
+        return id
+    }
+    func configureWidgetRemote(enabled: Bool) async {
+        guard authenticated, !offline, !widgetRemoteBusy else { widgetRemoteMessage = "请先联网同步后操作"; return }
+        widgetRemoteBusy = true
+        defer { widgetRemoteBusy = false }
+        do {
+            if enabled {
+                guard WidgetSnapshotStorage.available else { widgetRemoteMessage = "无法访问共享组，请检查签名"; return }
+                let result = try await json("/api/widget/token", body: ["device_id": widgetDeviceID])
+                let token = result["token"].string
+                let expires = result["expires"].double
+                guard token.hasPrefix("wlw_"), expires > Date().timeIntervalSince1970 else { throw APIError.invalidResponse }
+                let saved = WidgetCredentialStorage.write(WidgetCredential(token: token, expires: expires, deviceID: widgetDeviceID, uid: state["user"]["id"].int))
+                guard saved else {
+                    _ = try? await json("/api/widget/revoke", body: ["device_id": widgetDeviceID])
+                    throw APIError.server("只读授权无法保存，已尝试撤销服务器凭据")
+                }
+                widgetRemoteMessage = "已开启；系统决定实际刷新时机"
+            } else {
+                _ = try await json("/api/widget/revoke", body: ["device_id": widgetDeviceID])
+                WidgetCredentialStorage.clear()
+                widgetRemoteMessage = "已关闭并撤销本设备只读授权"
+            }
+            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: offline)
+        } catch { widgetRemoteMessage = error.localizedDescription }
+    }
+
     var settings: J { state["settings"] }
     private(set) var selectedMonth: String?
     private let transport = WorkLogTransport(origin: WorkLogStore.baseURL)
@@ -239,6 +273,9 @@ final class WorkLogStore: ObservableObject {
         defer { busy = false }
         error = ""
         toast = ""
+        if WidgetCredentialStorage.read() != nil {
+            _ = try? await json("/api/widget/revoke", body: ["device_id": widgetDeviceID])
+        }
         do { _ = try await json("/api/logout", body: [:]) }
         catch { report(error) }
         clearAuthentication()
@@ -400,6 +437,7 @@ final class WorkLogStore: ObservableObject {
         lastSync = nil
         cachedUID = 0
         try? FileManager.default.removeItem(at: cacheURL)
+        WidgetCredentialStorage.clear()
         WidgetBridge.clear()
         state = J()
         monthData = J()

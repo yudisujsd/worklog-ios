@@ -212,6 +212,7 @@ struct ProfileView: View {
                 Section("个性化") { Picker("外观", selection: $appearance) { Text("跟随系统").tag("auto"); Text("浅色").tag("light"); Text("深色").tag("dark") }; Button { settings = true } label: { Label("薪资与考勤设置", systemImage: "slider.horizontal.3") } }
                 Section("工具") {
                     NavigationLink { PayrollReconciliationView() } label: { Label("实发工资核对", systemImage: "banknote") }
+                    NavigationLink { WidgetRemoteSettingsView() } label: { Label("小组件自动刷新", systemImage: "arrow.triangle.2.circlepath") }
                     NavigationLink { RemindersSettingsView() } label: { Label("打卡提醒", systemImage: "bell.badge") }
                 }
                 Section("数据") { Button { Task { if let url = await store.export(ds(Date(), "yyyy-MM")) { exportFile = ShareFile(url: url) } } } label: { Label("导出本月报表", systemImage: "square.and.arrow.up") }; Button { Task { await store.refresh() } } label: { Label("刷新数据", systemImage: "arrow.clockwise") } }

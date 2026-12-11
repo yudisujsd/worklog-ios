@@ -4,6 +4,7 @@ import WidgetKit
 struct WorkLogEntry: TimelineEntry {
     let date: Date
     let snapshot: WidgetSnapshot?
+    var message: String = "截至同步时刻"
 }
 struct WorkLogProvider: TimelineProvider {
     func placeholder(in context: Context) -> WorkLogEntry { WorkLogEntry(date: Date(), snapshot: nil) }
@@ -11,11 +12,12 @@ struct WorkLogProvider: TimelineProvider {
         completion(WorkLogEntry(date: Date(), snapshot: context.isPreview ? WidgetSnapshot(userName: "工时", running: true, startDate: nil, todaySeconds: 23400, monthHours: 71, sampledAt: Date(), stale: false) : WidgetSnapshotStorage.read()))
     }
     func getTimeline(in context: Context, completion: @escaping (Timeline<WorkLogEntry>) -> Void) {
-        // Refresh only rereads local snapshot and updates stale wording; no network,
-        // no per-second extrapolation or claims of authoritative background timing.
-        let now = Date()
-        let entry = WorkLogEntry(date: now, snapshot: WidgetSnapshotStorage.read())
-        completion(Timeline(entries: [entry], policy: .after(now.addingTimeInterval(15 * 60))))
+        Task {
+            let result = await WidgetRemote.fetch()
+            let now = Date()
+            let entry = WorkLogEntry(date: now, snapshot: result.snapshot, message: result.message)
+            completion(Timeline(entries: [entry], policy: .after(now.addingTimeInterval(20 * 60))))
+        }
     }
 }
 struct WorkLogWidgetView: View {
@@ -43,7 +45,7 @@ struct WorkLogWidgetView: View {
                     }
                     Spacer(minLength: 0)
                     HStack(spacing: 3) { Text("同步"); Text(s.sampledAt, style: .date); Text(s.sampledAt, style: .time) }.font(.system(size: 9)).foregroundStyle(.secondary).lineLimit(1).minimumScaleFactor(0.6)
-                    Text(s.needsRefresh ? "数据可能已过期 · 打开同步" : "*截至同步时刻 · 点按打开").font(.system(size: 9)).foregroundStyle(s.needsRefresh ? .orange : .secondary).lineLimit(1).minimumScaleFactor(0.6)
+                    Text(s.needsRefresh ? "数据较旧 · " + entry.message : entry.message).font(.system(size: 9)).foregroundStyle(s.needsRefresh ? .orange : .secondary).lineLimit(1).minimumScaleFactor(0.6)
                 }
             } else {
                 VStack(alignment: .leading, spacing: 10) {
@@ -72,7 +74,7 @@ private struct WidgetBackground: ViewModifier {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: WidgetSnapshotStorage.widgetKind, provider: WorkLogProvider()) { entry in WorkLogWidgetView(entry: entry) }
             .configurationDisplayName("工时快照")
-            .description("查看最近同步的今日工时与本月累计。数据由主应用同步，不代表实时后台结算。")
+            .description("经授权直接从服务器更新工时快照；刷新时机由系统调度，失败保留上次数据。")
             .supportedFamilies([.systemSmall, .systemMedium])
     }
 }
