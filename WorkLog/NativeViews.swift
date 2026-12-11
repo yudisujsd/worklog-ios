@@ -130,6 +130,7 @@ struct TodayView: View {
                         Image(systemName: store.offline ? "wifi.slash" : "checkmark.icloud")
                         VStack(alignment: .leading, spacing: 3) {
                             Text(store.loading ? "正在同步 · 暂显示上次数据" : store.offline ? "离线缓存 · 只读" : "数据已同步").font(.caption.weight(.semibold))
+                            Text(store.widgetSyncStatus).font(.caption2)
                             if let date = store.lastSync { Text("最近同步 " + date.formatted(date: .abbreviated, time: .standard)).font(.caption2) }
                         }
                         Spacer()

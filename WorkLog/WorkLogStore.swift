@@ -92,6 +92,7 @@ final class WorkLogStore: ObservableObject {
     @Published var sampledAt = Date()
     @Published var offline = true
     @Published var lastSync: Date?
+    @Published var widgetSyncStatus = "尚未写入小组件"
     private var cachedUID = 0
     private var refreshing = false
 
@@ -277,7 +278,8 @@ final class WorkLogStore: ObservableObject {
                     if let data = try? JSONSerialization.data(withJSONObject: summary) { try? data.write(to: url, options: [.atomic, .completeFileProtection]) }
                 }
             }
-            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: false)
+            let widgetSaved = WidgetBridge.update(state: state, sampledAt: sampledAt, stale: false)
+            widgetSyncStatus = widgetSaved ? "小组件快照已写入并回读成功" : "小组件共享空间不可写，请检查重签权限"
             if let ym = selectedMonth { await loadMonth(ym) }
         } catch {
             offline = true

@@ -28,8 +28,8 @@ targets:
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: WorkLog/Info.plist
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
-        MARKETING_VERSION: "2.2.2"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "2.2.3"
+        CURRENT_PROJECT_VERSION: "10"
         CODE_SIGN_ENTITLEMENTS: WorkLogWidget/WorkLog.entitlements
     scheme:
       gatherCoverageData: false
@@ -51,5 +51,5 @@ targets:
         CODE_SIGN_ENTITLEMENTS: WorkLogWidget/WorkLog.entitlements
         APPLICATION_EXTENSION_API_ONLY: YES
         SKIP_INSTALL: YES
-        MARKETING_VERSION: "2.2.2"
-        CURRENT_PROJECT_VERSION: "9"
+        MARKETING_VERSION: "2.2.3"
+        CURRENT_PROJECT_VERSION: "10"
