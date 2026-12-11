@@ -55,7 +55,8 @@ struct WorkLogWidgetView: View {
         }
         .padding(2)
         .modifier(WidgetBackground())
-        .widgetURL(URL(string: "worklog://today"))
+        // Default WidgetKit tap opens the containing app without a custom URL.
+        // Avoid the URL launch path for compatibility with re-signed installations.
     }
 }
 private struct WidgetBackground: ViewModifier {

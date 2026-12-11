@@ -255,7 +255,14 @@ final class WorkLogStore: ObservableObject {
         do {
             let result = try await json("/api/state")
             guard generation == authGeneration, authenticated else { return }
-            state = result
+            var sample = result
+            // earn.secs is rounded to whole minutes by the API; now carries the
+            // missing server seconds. Preserve those before restarting the UI clock.
+            let serverSecond = Int(result["now"].string.split(separator: ":").last.map(String.init) ?? "") ?? 0
+            if result["running"].bool && (0...59).contains(serverSecond) {
+                sample["earn"]["secs"] = J(result["earn"]["secs"].double + Double(serverSecond))
+            }
+            state = sample
             sampledAt = Date()
             lastSync = sampledAt
             cachedUID = result["user"]["id"].int
