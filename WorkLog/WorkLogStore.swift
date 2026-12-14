@@ -1,4 +1,5 @@
 import Foundation
+import CoreFoundation
 import Combine
 import Security
 import CryptoKit
@@ -40,6 +41,10 @@ struct J: Identifiable {
         if let value = raw as? NSNumber { return value.boolValue }
         return ["true", "1", "yes", "on"].contains(string.lowercased())
     }
+    fileprivate var jsonBool: Bool? {
+        guard let value = raw as? NSNumber, CFGetTypeID(value) == CFBooleanGetTypeID() else { return nil }
+        return value.boolValue
+    }
     /// Server IDs are preferred; deterministic JSON fallback supports list rendering.
     /// For arrays of primitive duplicate values use enumerated offsets in the view.
     var id: String {
@@ -67,6 +72,11 @@ private final class WorkLogTransport: NSObject, URLSessionTaskDelegate {
                     willPerformHTTPRedirection response: HTTPURLResponse,
                     newRequest request: URLRequest,
                     completionHandler: @escaping (URLRequest?) -> Void) {
+        // Do not let a redirect replay a punch POST or substitute a success response.
+        if task.originalRequest?.httpMethod == "POST", task.originalRequest?.url?.path == "/api/punch" {
+            completionHandler(nil)
+            return
+        }
         guard let url = request.url, url.scheme == origin.scheme,
               url.host == origin.host, (url.port ?? 443) == (origin.port ?? 443) else {
             completionHandler(nil)
@@ -93,6 +103,10 @@ final class WorkLogStore: ObservableObject {
     @Published var offline = true
     @Published var lastSync: Date?
     @Published var widgetSyncStatus = "尚未写入小组件"
+    @Published private(set) var punching = false
+    @Published private(set) var punchReviewMessage = ""
+    @Published private(set) var canAcknowledgePunchReview = false
+    private var pendingPunch: PendingPunch?
     private var cachedUID = 0
     private var refreshing = false
 
@@ -127,11 +141,20 @@ final class WorkLogStore: ObservableObject {
         authenticated = true
         offline = true
         restoringSession = false
-        WidgetBridge.update(state: state, sampledAt: sampledAt, stale: true)
+        writeWidgetSnapshot(stale: true)
     }
 
 
+    @Published private(set) var widgetLocalWriteAt = UserDefaults.standard.object(forKey: "widget.local.write") as? Date
     @Published var widgetRemoteBusy = false
+    @discardableResult private func writeWidgetSnapshot(stale: Bool) -> Bool {
+        let saved = WidgetBridge.update(state: state, sampledAt: sampledAt, stale: stale)
+        if saved {
+            widgetLocalWriteAt = Date()
+            UserDefaults.standard.set(widgetLocalWriteAt, forKey: "widget.local.write")
+        }
+        return saved
+    }
     @Published var widgetRemoteMessage = ""
     private var widgetDeviceID: String {
         if let saved = UserDefaults.standard.string(forKey: "widget.device.id") { return saved }
@@ -139,18 +162,24 @@ final class WorkLogStore: ObservableObject {
         UserDefaults.standard.set(id, forKey: "widget.device.id")
         return id
     }
-    func configureWidgetRemote(enabled: Bool) async {
-        guard authenticated, !offline, !widgetRemoteBusy else { widgetRemoteMessage = "请先联网同步后操作"; return }
+    func configureWidgetRemote(enabled: Bool, includePay: Bool = false) async {
+        guard authenticated, !offline, !busy, !widgetRemoteBusy else { widgetRemoteMessage = "请先联网同步后操作"; return }
+        let generation = authGeneration
         widgetRemoteBusy = true
         defer { widgetRemoteBusy = false }
         do {
             if enabled {
                 guard WidgetSnapshotStorage.available else { widgetRemoteMessage = "无法访问共享组，请检查签名"; return }
-                let result = try await json("/api/widget/token", body: ["device_id": widgetDeviceID])
+                let result = try await json("/api/widget/token", body: ["device_id": widgetDeviceID, "include_pay": includePay])
                 let token = result["token"].string
                 let expires = result["expires"].double
                 guard token.hasPrefix("wlw_"), expires > Date().timeIntervalSince1970 else { throw APIError.invalidResponse }
-                let saved = WidgetCredentialStorage.write(WidgetCredential(token: token, expires: expires, deviceID: widgetDeviceID, uid: state["user"]["id"].int))
+                guard generation == authGeneration, authenticated else { return }
+                guard result["include_pay"].jsonBool == includePay else {
+                    _ = try? await json("/api/widget/revoke", body: ["device_id": widgetDeviceID])
+                    throw APIError.server("服务器未确认请求的收入权限")
+                }
+                let saved = WidgetCredentialStorage.write(WidgetCredential(token: token, expires: expires, deviceID: widgetDeviceID, uid: state["user"]["id"].int, includePay: includePay))
                 guard saved else {
                     _ = try? await json("/api/widget/revoke", body: ["device_id": widgetDeviceID])
                     throw APIError.server("只读授权无法保存，已尝试撤销服务器凭据")
@@ -161,7 +190,8 @@ final class WorkLogStore: ObservableObject {
                 WidgetCredentialStorage.clear()
                 widgetRemoteMessage = "已关闭并撤销本设备只读授权"
             }
-            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: offline)
+            WidgetRemote.Diagnostic.clear()
+            writeWidgetSnapshot(stale: offline)
         } catch { widgetRemoteMessage = error.localizedDescription }
     }
 
@@ -199,6 +229,48 @@ final class WorkLogStore: ObservableObject {
             case .server(let message): return message
             }
         }
+    }
+
+    enum PunchAction: String { case `in`, out }
+
+    private struct PunchState {
+        struct Shift: Equatable {
+            let start: String
+            let end: String
+        }
+
+        let uid: Int
+        let day: String
+        let running: Bool
+        let shifts: [Int: Shift]
+
+        init?(_ value: J) {
+            let uid = value["user"]["id"].int
+            let day = value["today"].string
+            guard uid > 0, !day.isEmpty, let running = value["running"].jsonBool,
+                  let rows = value["shifts"].raw as? [[String: Any]] else { return nil }
+            var shifts: [Int: Shift] = [:]
+            for row in rows where row["date"] as? String == day {
+                let id = J(row)["id"].int
+                guard id > 0, shifts[id] == nil, let start = row["start"] as? String,
+                      !start.isEmpty, let end = row["end"] as? String else { return nil }
+                shifts[id] = Shift(start: start, end: end)
+            }
+            let open = shifts.values.filter { $0.end.isEmpty }
+            guard running == !open.isEmpty,
+                  !running || open.contains(where: { $0.start == value["running_start"].string }) else { return nil }
+            self.uid = uid
+            self.day = day
+            self.running = running
+            self.shifts = shifts
+        }
+
+        var openID: Int? { shifts.filter { $0.value.end.isEmpty }.keys.max() }
+    }
+
+    private struct PendingPunch {
+        let action: PunchAction
+        let before: PunchState
     }
 
     /// Restore only this service's Keychain cookies, then require whoami.uid > 0.
@@ -268,7 +340,7 @@ final class WorkLogStore: ObservableObject {
 
     /// Always remove local credentials, even if the server cannot be reached.
     func logout() async {
-        guard !busy else { return }
+        guard !busy, !widgetRemoteBusy else { return }
         busy = true
         defer { busy = false }
         error = ""
@@ -283,8 +355,10 @@ final class WorkLogStore: ObservableObject {
     }
 
     /// Fetch state and refresh the previously selected calendar month, if any.
-    func refresh() async {
-        guard authenticated, !refreshing else { return }
+    func refresh() async { await refresh(allowDuringPunch: false) }
+
+    private func refresh(allowDuringPunch: Bool) async {
+        guard authenticated, !refreshing, (!punching || allowDuringPunch) else { return }
         refreshing = true
         beginLoading()
         defer { endLoading(); refreshing = false }
@@ -293,36 +367,51 @@ final class WorkLogStore: ObservableObject {
         do {
             let result = try await json("/api/state")
             guard generation == authGeneration, authenticated else { return }
-            var sample = result
-            // earn.secs is rounded to whole minutes by the API; now carries the
-            // missing server seconds. Preserve those before restarting the UI clock.
-            let serverSecond = Int(result["now"].string.split(separator: ":").last.map(String.init) ?? "") ?? 0
-            if result["running"].bool && (0...59).contains(serverSecond) {
-                sample["earn"]["secs"] = J(result["earn"]["secs"].double + Double(serverSecond))
-            }
-            state = sample
-            sampledAt = Date()
-            lastSync = sampledAt
-            cachedUID = result["user"]["id"].int
-            offline = false
-            saveCache()
-            if rememberSession {
-                let uid = state["user"]["id"].int
-                let ym = state["month"]["ym"].string
-                if uid > 0, validMonth(ym) {
-                    let summary: [String: Any] = ["ym": ym, "shifts": state["shifts"].raw, "leaves": state["leaves"].raw, "month": state["month"].raw, "prev": state["prev"].raw]
-                    let url = cacheURL.deletingLastPathComponent().appendingPathComponent("month-\(uid)-\(ym).json")
-                    if let data = try? JSONSerialization.data(withJSONObject: summary) { try? data.write(to: url, options: [.atomic, .completeFileProtection]) }
+            if let pending = pendingPunch {
+                guard let snapshot = PunchState(result), snapshot.uid == pending.before.uid else {
+                    throw APIError.invalidResponse
                 }
+                updatePunchReview(pending, after: snapshot)
             }
-            let widgetSaved = WidgetBridge.update(state: state, sampledAt: sampledAt, stale: false)
-            widgetSyncStatus = widgetSaved ? "小组件快照已写入并回读成功" : "小组件共享空间不可写，请检查重签权限"
+            applyState(result)
             if let ym = selectedMonth { await loadMonth(ym) }
         } catch {
-            offline = true
-            WidgetBridge.update(state: state, sampledAt: sampledAt, stale: true)
+            markStateStale()
+            if let pending = pendingPunch { updatePunchReview(pending, after: nil) }
             report(error)
         }
+    }
+
+    private func applyState(_ result: J) {
+        var sample = result
+        // earn.secs is rounded to whole minutes by the API; now carries the
+        // missing server seconds. Preserve those before restarting the UI clock.
+        let serverSecond = Int(result["now"].string.split(separator: ":").last.map(String.init) ?? "") ?? 0
+        if result["running"].bool && (0...59).contains(serverSecond) {
+            sample["earn"]["secs"] = J(result["earn"]["secs"].double + Double(serverSecond))
+        }
+        state = sample
+        sampledAt = Date()
+        lastSync = sampledAt
+        cachedUID = result["user"]["id"].int
+        offline = false
+        saveCache()
+        if rememberSession {
+            let uid = state["user"]["id"].int
+            let ym = state["month"]["ym"].string
+            if uid > 0, validMonth(ym) {
+                let summary: [String: Any] = ["ym": ym, "shifts": state["shifts"].raw, "leaves": state["leaves"].raw, "month": state["month"].raw, "prev": state["prev"].raw]
+                let url = cacheURL.deletingLastPathComponent().appendingPathComponent("month-\(uid)-\(ym).json")
+                if let data = try? JSONSerialization.data(withJSONObject: summary) { try? data.write(to: url, options: [.atomic, .completeFileProtection]) }
+            }
+        }
+        let widgetSaved = writeWidgetSnapshot(stale: false)
+        widgetSyncStatus = widgetSaved ? "小组件快照已写入并回读成功" : "小组件共享空间不可写，请检查重签权限"
+    }
+
+    private func markStateStale() {
+        offline = true
+        writeWidgetSnapshot(stale: true)
     }
 
     func fetchMonth(_ ym: String) async -> J? {
@@ -362,12 +451,136 @@ final class WorkLogStore: ObservableObject {
         } catch { report(error) }
     }
 
+    var punchDisabled: Bool {
+        !authenticated || busy || refreshing || offline || !punchReviewMessage.isEmpty
+    }
+
+    /// Compare a fresh preflight with the state shown at tap/confirmation time,
+    /// then send at most one POST. A later observation is not a POST receipt.
+    func punch(_ action: PunchAction, from displayedState: J) async {
+        guard !punchDisabled else { return }
+        guard let displayed = PunchState(displayedState) else {
+            error = "当前打卡状态不完整，未提交。请刷新后核对。"
+            return
+        }
+        busy = true
+        punching = true
+        defer { punching = false; busy = false }
+        error = ""
+        toast = ""
+        let generation = authGeneration
+        let before: PunchState
+        do {
+            let result = try await json("/api/state")
+            guard generation == authGeneration, authenticated else { return }
+            guard let snapshot = PunchState(result), snapshot.uid == displayed.uid else {
+                throw APIError.invalidResponse
+            }
+            applyState(result)
+            guard snapshot.day == displayed.day, snapshot.running == displayed.running,
+                  snapshot.running == (action == .out), snapshot.shifts == displayed.shifts else {
+                error = "服务器上的打卡状态已变化，本次未提交。请核对最新记录后再操作。"
+                return
+            }
+            before = snapshot
+        } catch {
+            markStateStale()
+            if case APIError.unauthorized = error { report(error) }
+            else { self.error = "无法核对服务器状态，本次未提交打卡。请联网刷新后再操作。" }
+            return
+        }
+        guard !Task.isCancelled else { return }
+
+        let result: J
+        do {
+            result = try await json("/api/punch", body: ["action": action.rawValue], acceptBusinessRejection: true)
+            guard result["ok"].jsonBool != nil else { throw APIError.invalidResponse }
+        } catch APIError.unauthorized {
+            error = "登录已过期，请重新登录后核对打卡记录。"
+            return
+        } catch {
+            guard generation == authGeneration, authenticated else { return }
+            let pending = PendingPunch(action: action, before: before)
+            pendingPunch = pending
+            updatePunchReview(pending, after: nil)
+            // An unstructured read-only task can still check the server if the
+            // original task was cancelled while awaiting the POST response.
+            let check = Task { await self.reconcilePunch(pending, generation: generation) }
+            await check.value
+            return
+        }
+
+        guard generation == authGeneration, authenticated else { return }
+        await refresh(allowDuringPunch: true)
+        guard generation == authGeneration, authenticated else { return }
+        if result["ok"].jsonBool == true {
+            toast = message(result, fallback: "打卡成功")
+        } else {
+            error = message(result, fallback: "服务器拒绝了打卡请求")
+        }
+    }
+
+    private func reconcilePunch(_ pending: PendingPunch, generation: Int) async {
+        do {
+            let result = try await json("/api/state")
+            guard generation == authGeneration, authenticated else { return }
+            guard let after = PunchState(result), after.uid == pending.before.uid else {
+                throw APIError.invalidResponse
+            }
+            applyState(result)
+            updatePunchReview(pending, after: after)
+        } catch APIError.unauthorized {
+            error = "打卡结果未确认，且登录已过期。请重新登录后先核对打卡记录，不要直接补打。"
+        } catch {
+            guard generation == authGeneration, authenticated else { return }
+            markStateStale()
+            updatePunchReview(pending, after: nil)
+        }
+    }
+
+    private func updatePunchReview(_ pending: PendingPunch, after: PunchState?) {
+        canAcknowledgePunchReview = after != nil
+        guard let after else {
+            punchReviewMessage = "未收到打卡确认，暂时无法核对服务器状态。请刷新并核对记录，不要重复打卡。"
+            return
+        }
+        let before = pending.before
+        let suffix = "无法确认是否由本次请求产生。请核对记录，不要直接补打。"
+        guard after.day == before.day else {
+            punchReviewMessage = "未收到打卡确认，服务器日期已变化。请核对 \(before.day) 与今日的记录，不要直接补打。"
+            return
+        }
+        if pending.action == .in, !before.running, after.running,
+           let id = after.openID, before.shifts[id] == nil, let shift = after.shifts[id] {
+            punchReviewMessage = "未收到打卡确认；服务器现有新的上班记录（\(shift.start)）。" + suffix
+        } else if pending.action == .out, let id = before.openID,
+                  let prior = before.shifts[id], let shift = after.shifts[id],
+                  shift.start == prior.start, !shift.end.isEmpty {
+            punchReviewMessage = "未收到打卡确认；服务器显示原班次已结束（\(shift.end)）。" + suffix
+        } else if after.running == before.running && after.shifts == before.shifts {
+            punchReviewMessage = "未收到打卡确认；服务器暂未显示变化，不代表打卡失败。请核对记录，不要直接补打。"
+        } else {
+            punchReviewMessage = "未收到打卡确认；服务器记录有变化，但无法核实本次打卡。请核对记录，不要直接补打。"
+        }
+    }
+
+    func acknowledgePunchReview() {
+        guard !busy, !refreshing, !offline, canAcknowledgePunchReview else { return }
+        clearPunchReview()
+    }
+
+    private func clearPunchReview() {
+        pendingPunch = nil
+        punchReviewMessage = ""
+        canAcknowledgePunchReview = false
+    }
+
     /// POST a same-origin API mutation; false for HTTP/business/network failures.
     /// Successful mutations refresh state and selected calendar month. A refresh
     /// failure does not change the returned mutation success (avoid duplicate POST).
     @discardableResult
     func mutate(_ path: String, body: [String: Any]) async -> Bool {
-        guard authenticated, !busy else { return false }
+        guard authenticated, !busy, path != "/api/punch" else { return false }
         guard !offline else { error = "当前为离线缓存，请联网刷新后再操作"; return false }
         busy = true
         defer { busy = false }
@@ -432,12 +645,16 @@ final class WorkLogStore: ObservableObject {
     }
     private func clearAuthentication() {
         authGeneration += 1
+        clearPunchReview()
         authenticated = false
         offline = true
         lastSync = nil
         cachedUID = 0
         try? FileManager.default.removeItem(at: cacheURL)
         WidgetCredentialStorage.clear()
+        WidgetRemote.Diagnostic.clear()
+        widgetLocalWriteAt = nil
+        UserDefaults.standard.removeObject(forKey: "widget.local.write")
         WidgetBridge.clear()
         state = J()
         monthData = J()
@@ -446,14 +663,14 @@ final class WorkLogStore: ObservableObject {
     }
 
     private func json(_ path: String, body: [String: Any]? = nil,
-                      query: [URLQueryItem] = []) async throws -> J {
+                      query: [URLQueryItem] = [], acceptBusinessRejection: Bool = false) async throws -> J {
         let (data, _) = try await request(path, body: body, query: query)
         let object: Any
         do { object = try JSONSerialization.jsonObject(with: data) }
         catch { throw APIError.invalidResponse }
         guard object is [String: Any] else { throw APIError.invalidResponse }
         let result = J(object)
-        if let success = result.dictionary["ok"] as? Bool, !success {
+        if !acceptBusinessRejection, let success = result.dictionary["ok"] as? Bool, !success {
             throw APIError.server(message(result, fallback: "操作失败"))
         }
         return result
@@ -469,6 +686,7 @@ final class WorkLogStore: ObservableObject {
         guard let url = components.url else { throw APIError.invalidPath }
         var req = URLRequest(url: url)
         req.setValue("application/json", forHTTPHeaderField: "Accept")
+        if path == "/api/state", body == nil { req.setValue("no-cache, no-store", forHTTPHeaderField: "Cache-Control") }
         if let body = body {
             req.httpMethod = "POST"
             req.setValue("application/json; charset=utf-8", forHTTPHeaderField: "Content-Type")

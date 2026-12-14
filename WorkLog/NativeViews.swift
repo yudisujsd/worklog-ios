@@ -118,6 +118,7 @@ struct Metric: View {
 struct TodayView: View {
     @EnvironmentObject var store: WorkLogStore
     @State private var confirmOut = false
+    @State private var confirmedShiftState = J()
     @State private var pulse = false
     private let ticker = Timer.publish(every: 30, on: .main, in: .common).autoconnect()
     var body: some View {
@@ -134,7 +135,7 @@ struct TodayView: View {
                             if let date = store.lastSync { Text("最近同步 " + date.formatted(date: .abbreviated, time: .standard)).font(.caption2) }
                         }
                         Spacer()
-                        Button("刷新") { Task { await store.refresh() } }.font(.caption).disabled(store.loading)
+                        Button("刷新") { Task { await store.refresh() } }.font(.caption).disabled(store.loading || store.punching)
                     }.foregroundStyle(.secondary)
                     if store.state["shifts"].array.contains(where: { $0["open"].bool && $0["date"].string < store.state["today"].string }) {
                         Label("上一班尚未结束，请核对记录；跨夜工作可继续计时。", systemImage: "exclamationmark.clock").font(.caption).foregroundStyle(.orange)
@@ -153,7 +154,35 @@ struct TodayView: View {
                                     Text("今日折合收入 " + money(value.pay)).font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
                                 }
                             }
-                            Button { feedback(.medium); if store.state["running"].bool { confirmOut = true } else { Task { _ = await store.mutate("/api/punch", body: ["action":"in"]) } } } label: { HStack(spacing: 10) { if store.busy { ProgressView().tint(.white) } else { Image(systemName: store.state["running"].bool ? "stop.fill" : "play.fill"); Text(store.state["running"].bool ? "下班打卡" : "上班打卡").fontWeight(.semibold) } }.frame(maxWidth: .infinity).padding(18).background(store.state["running"].bool ? Color.indigo : accent, in: Capsule()).foregroundStyle(.white) }.buttonStyle(PressStyle()).disabled(store.busy)
+                            Button {
+                                feedback(.medium)
+                                let displayed = store.state
+                                if displayed["running"].bool {
+                                    confirmedShiftState = displayed
+                                    confirmOut = true
+                                } else {
+                                    Task { await store.punch(.in, from: displayed) }
+                                }
+                            } label: {
+                                HStack(spacing: 10) {
+                                    if store.punching {
+                                        ProgressView().tint(.white)
+                                        Text("正在提交或核对打卡…").fontWeight(.semibold)
+                                    } else {
+                                        Image(systemName: store.state["running"].bool ? "stop.fill" : "play.fill")
+                                        Text(store.state["running"].bool ? "下班打卡" : "上班打卡").fontWeight(.semibold)
+                                    }
+                                }.frame(maxWidth: .infinity).padding(18).background(store.state["running"].bool ? Color.indigo : accent, in: Capsule()).foregroundStyle(.white)
+                            }.buttonStyle(PressStyle()).disabled(store.punchDisabled).opacity(store.punchDisabled && !store.punching ? 0.55 : 1)
+                            if !store.punchReviewMessage.isEmpty {
+                                VStack(alignment: .leading, spacing: 8) {
+                                    Label(store.punchReviewMessage, systemImage: "exclamationmark.circle").font(.footnote).foregroundStyle(.orange)
+                                    if store.canAcknowledgePunchReview {
+                                        Button("已核对记录，解除打卡锁定") { store.acknowledgePunchReview() }
+                                            .font(.footnote).disabled(store.busy || store.loading || store.offline)
+                                    }
+                                }.frame(maxWidth: .infinity, alignment: .leading)
+                            }
                             Text("晚于18:00另扣晚餐30分钟 · 半小时取整结算").font(.caption2).foregroundStyle(.secondary).multilineTextAlignment(.center)
                         }
                     }
@@ -167,7 +196,14 @@ struct TodayView: View {
                     GlassCard { VStack(alignment: .leading, spacing: 12) { HStack { Text("本月目标"); Spacer(); Text(hours(store.state["month"]["target"].double)).foregroundStyle(.secondary) }; ProgressView(value: min(1, store.state["month"]["hours"].double / max(1, store.state["month"]["target"].double))).tint(.blue); HStack { Text("应发合计").foregroundStyle(.secondary); Spacer(); Text(money(store.state["month"]["net"].double)).fontWeight(.semibold) } }.font(.subheadline) }
                     Button { feedback(.soft); withAnimation(.spring(response: 0.25)) { pulse = true }; Task { _ = await store.mutate("/api/moyu", body: [:]); pulse = false } } label: { Label("休息一下 · 今日 \(store.state["moyu"]["today"].int) 次", systemImage: "cup.and.saucer.fill").frame(maxWidth: .infinity).padding(16).background(.regularMaterial, in: Capsule()).scaleEffect(pulse ? 1.06 : 1) }.buttonStyle(PressStyle()).disabled(store.busy)
                 }.padding(20).padding(.bottom, 24).frame(maxWidth: 700).frame(maxWidth: .infinity)
-            }.navigationTitle("今日").background(Color(uiColor: .systemGroupedBackground).opacity(0.4)).refreshable { await store.refresh() }.toolbar { Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") } }.confirmationDialog("确认下班打卡？", isPresented: $confirmOut, titleVisibility: .visible) { Button("确认下班") { Task { _ = await store.mutate("/api/punch", body: ["action":"out"]) } } } message: { Text("将按服务器规则结算工时、休息时间和收入。") }
+            }.navigationTitle("今日").background(Color(uiColor: .systemGroupedBackground).opacity(0.4)).refreshable { await store.refresh() }
+                .toolbar { Button { Task { await store.refresh() } } label: { Image(systemName: "arrow.clockwise") }.disabled(store.punching) }
+                .confirmationDialog("确认下班打卡？", isPresented: $confirmOut, titleVisibility: .visible) {
+                    Button("确认下班") {
+                        let displayed = confirmedShiftState
+                        Task { await store.punch(.out, from: displayed) }
+                    }.disabled(store.punchDisabled)
+                } message: { Text("将按服务器规则结算工时、休息时间和收入。") }
         }.onReceive(ticker) { _ in Task { await store.refresh() } }
     }
     private func timeText(_ n: Double) -> String { let s = max(0, Int(n)); return String(format: "%02d:%02d:%02d", s / 3600, s % 3600 / 60, s % 60) }
