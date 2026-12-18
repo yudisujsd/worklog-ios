@@ -67,43 +67,16 @@ struct ShiftSalaryDetailView: View {
     }
 }
 
-private struct PayrollEntry: Codable {
-    let uid: Int
-    let month: String
-    let expected: Double
-    let actual: Double
-    let note: String
-    let savedAt: Date
-}
-
-/// Deliberately local-only: no shared UserDefaults key, no salary upload.
-/// Each account has a separate protected, backup-excluded directory.
-private enum PayrollDisk {
-    static func url(uid: Int, month: String) throws -> URL {
-        guard uid > 0, month.range(of: "^[0-9]{4}-(0[1-9]|1[0-2])$", options: .regularExpression) != nil else { throw CocoaError(.fileReadInvalidFileName) }
-        var directory = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask, appropriateFor: nil, create: true)
-            .appendingPathComponent("LocalPayroll", isDirectory: true).appendingPathComponent("account-\(uid)", isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
-        var flags = URLResourceValues(); flags.isExcludedFromBackup = true
-        try directory.setResourceValues(flags)
-        return directory.appendingPathComponent(month + ".json")
-    }
-    static func load(uid: Int, month: String) throws -> PayrollEntry? {
-        let file = try url(uid: uid, month: month)
-        guard FileManager.default.fileExists(atPath: file.path) else { return nil }
-        let entry = try JSONDecoder().decode(PayrollEntry.self, from: Data(contentsOf: file))
-        guard entry.uid == uid, entry.month == month else { throw CocoaError(.fileReadCorruptFile) }
-        return entry
-    }
-    static func save(_ entry: PayrollEntry) throws {
-        try JSONEncoder().encode(entry).write(to: url(uid: entry.uid, month: entry.month), options: [.atomic, .completeFileProtection])
-    }
-}
-
 struct PayrollReconciliationView: View {
     @EnvironmentObject private var store: WorkLogStore
     @State private var month = Date()
-    @State private var expected: Double?
+    @State private var expected: Int64?
+    @State private var insurance = ""
+    @State private var housing = ""
+    @State private var deductions = PayrollDeductions.zero
+    @State private var deductionReadFailed = false
+    @State private var entryReadFailed = false
+    @State private var loadID = UUID()
     @State private var actual = ""
     @State private var note = ""
     @State private var entry: PayrollEntry?
@@ -113,11 +86,15 @@ struct PayrollReconciliationView: View {
     private var uid: Int { store.state["user"]["id"].int }
     private var ym: String { let f = DateFormatter(); f.timeZone = TimeZone(identifier: "Asia/Shanghai"); f.dateFormat = "yyyy-MM"; return f.string(from: month) }
     private var key: String { "\(uid)-\(ym)" }
-    private var amount: Double? {
-        let normalized = actual.trimmingCharacters(in: .whitespacesAndNewlines).replacingOccurrences(of: "，", with: ".").replacingOccurrences(of: ",", with: ".")
-        guard let value = Double(normalized), value.isFinite, value >= 0, value <= 1_000_000_000 else { return nil }
-        return value
+    private var amount: Int64? { PayrollMoney.parse(actual) }
+    private var ready: Bool { loadedKey == key && uid > 0 && store.authenticated }
+    private var deductionInput: PayrollDeductions? {
+        guard let a = PayrollMoney.parse(insurance, emptyAsZero: true),
+              let b = PayrollMoney.parse(housing, emptyAsZero: true) else { return nil }
+        return PayrollDeductions(insuranceCents: a, housingCents: b)
     }
+    private var baseline: Int64? { entry.flatMap { PayrollMoney.cents($0.expected) } ?? expected }
+    private var changed: Bool { deductionInput != deductions }
     var body: some View {
         Form {
             Section {
@@ -127,21 +104,31 @@ struct PayrollReconciliationView: View {
                     Button { move(1) } label: { Image(systemName: "chevron.right").padding(8) }.buttonStyle(.borderless).accessibilityLabel("下个月")
                 }
                 if loading { ProgressView("加载服务器应发…") }
-                if loadedKey == key, let expected { line("服务器当前应发", cash(expected)) }
-                else if !loading { Button("应发加载失败，重试") { Task { await load() } } }
-            } header: { Text("核对月份") } footer: { Text("本月未结束时，应发可能继续变化；当前应发不是最终实发工资。") }
-            if loadedKey == key && uid > 0 {
+                if ready, let expected { line("服务器当前应发", cash(expected)) }
+                else if ready && !loading { Button("应发加载失败，重试") { Task { await fetchExpected() } } }
+            } header: { Text("核对月份") } footer: { Text("服务器应发已计入考勤扣款，未扣下方个人缴费。") }
+            if ready {
+                deductionSection
                 Section("实际到账") {
                     TextField("实发金额（元）", text: $actual).keyboardType(.decimalPad)
                     TextField("差额原因或备注", text: $note, axis: .vertical).lineLimit(3...6)
-                    if let amount, let baseline = entry?.expected ?? expected { line("实发－应发", cash(amount - baseline)) }
-                    Button(entry == nil ? "保存本机核对" : "更新本机核对") { save() }.disabled(loading || amount == nil || (entry == nil && expected == nil))
+                    if let amount, let baseline, !changed, !deductionReadFailed { line("实发－预计到账", cash(amount - (baseline - deductions.total))) }
+                    Button(entry == nil ? "保存本机核对" : "更新本机核对") { save() }
+                        .disabled(amount == nil || baseline == nil || changed || entryReadFailed || deductionReadFailed)
+                    if changed { Text("请先保存本月扣款，再保存实发核对。").font(.footnote).foregroundStyle(.secondary) }
                 }
                 if let entry {
                     Section {
-                        line("应发快照", cash(entry.expected)); line("已保存实发", cash(entry.actual)); line("已保存差额", cash(entry.actual - entry.expected))
+                        if let gross = PayrollMoney.cents(entry.expected), let received = PayrollMoney.cents(entry.actual) {
+                            line("应发快照", cash(gross)); line("已保存实发", cash(received))
+                            if let deductions = entry.deductions {
+                                line("个人扣款快照", cash(deductions.total))
+                                line("预计到账快照", cash(gross - deductions.total))
+                                line("已保存差额", cash(received - (gross - deductions.total)))
+                            } else { line("旧记录差额（未计个人缴费）", cash(received - gross)) }
+                        }
                         Text("保存于 " + entry.savedAt.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
-                        if let expected, abs(expected - entry.expected) >= 0.005 {
+                        if let expected, PayrollMoney.cents(entry.expected) != expected {
                             Button("将应发快照更新为服务器当前金额") { updateSnapshot(expected) }.disabled(loading)
                         }
                     } header: { Text("已保存核对") } footer: { Text("应发快照保留核对时的金额，不会随服务器设置变化自动改写。更新快照不会覆盖尚未保存的输入。") }
@@ -152,29 +139,70 @@ struct PayrollReconciliationView: View {
         }
         .navigationTitle("实发工资核对").navigationBarTitleDisplayMode(.inline)
         .task(id: key) { await load() }
-        .refreshable { await load() }
+        .refreshable { await fetchExpected() }
+    }
+    private var deductionSection: some View {
+        Section {
+            LabeledContent("医社保") {
+                TextField("0.00", text: $insurance).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel("医社保个人扣款")
+            }
+            LabeledContent("住房公积金") {
+                TextField("0.00", text: $housing).keyboardType(.decimalPad).multilineTextAlignment(.trailing).accessibilityLabel("住房公积金个人扣款")
+            }
+            if let input = deductionInput, !deductionReadFailed {
+                line("扣款合计", cash(input.total))
+                if let expected { line(changed ? "预计到账（预览）" : "预计到账", cash(expected - input.total)) }
+            } else if !deductionReadFailed { Text("请输入非负金额，最多两位小数。") }
+            Button("保存本月扣款") { saveDeductions() }.disabled(deductionInput == nil || !changed)
+        } header: { Text("个人扣款（元）") } footer: { Text("只填个人承担部分，空白按 0 元。不计算个税或其他扣款。") }
+        .disabled(deductionReadFailed)
+    }
+    private func saveDeductions() {
+        guard ready, !deductionReadFailed, let input = deductionInput else { return }
+        do {
+            try PayrollDisk.saveDeductions(input, uid: uid, month: ym)
+            deductions = input; notice = "本月扣款已保存到当前设备"
+        } catch { notice = "扣款保存失败：" + error.localizedDescription }
     }
     @MainActor private func load() async {
         let requestedKey = key; let requestedUID = uid; let requestedMonth = ym
-        actual = ""; note = ""; entry = nil; expected = nil; notice = ""; loadedKey = ""; loading = true
-        guard requestedUID > 0, store.authenticated else { loading = false; return }
+        loadID = UUID(); loading = false; loadedKey = ""
+        actual = ""; note = ""; entry = nil; expected = nil; notice = ""
+        insurance = ""; housing = ""; deductions = .zero
+        deductionReadFailed = false; entryReadFailed = false
+        guard requestedUID > 0, store.authenticated else { return }
         do {
             let saved = try PayrollDisk.load(uid: requestedUID, month: requestedMonth)
-            entry = saved; actual = saved.map { String(format: "%.2f", $0.actual) } ?? ""; note = saved?.note ?? ""
-        } catch { notice = "本机核对读取失败：" + error.localizedDescription }
+            entry = saved; actual = saved.flatMap { PayrollMoney.cents($0.actual) }.map(PayrollMoney.decimal) ?? ""; note = saved?.note ?? ""
+        } catch { entryReadFailed = true; notice = "本机核对读取失败，已保留原记录。" }
+        do {
+            if let saved = try PayrollDisk.loadDeductions(uid: requestedUID, month: requestedMonth) {
+                deductions = saved
+                insurance = PayrollMoney.decimal(saved.insuranceCents)
+                housing = PayrollMoney.decimal(saved.housingCents)
+            }
+        } catch { deductionReadFailed = true; notice += (notice.isEmpty ? "" : "\n") + "本月扣款读取失败，已保留原记录。" }
         loadedKey = requestedKey
+        await fetchExpected()
+    }
+    @MainActor private func fetchExpected() async {
+        guard ready else { return }
+        let id = UUID(), requestedKey = key, requestedMonth = ym
+        loadID = id; loading = true
+        defer { if loadID == id { loading = false } }
         let result = await store.fetchMonth(requestedMonth)
-        guard !Task.isCancelled, key == requestedKey, store.authenticated else { return }
-        if let result, !result["month"]["net"].isNull { expected = result["month"]["net"].double }
-        loading = false
+        guard !Task.isCancelled, loadID == id, key == requestedKey, ready else { return }
+        if let result, !result["month"]["net"].isNull { expected = PayrollMoney.cents(result["month"]["net"].double) }
     }
     private func save() {
-        guard uid > 0, store.authenticated, loadedKey == key, let amount, let baseline = entry?.expected ?? expected else { return }
-        persist(PayrollEntry(uid: uid, month: ym, expected: baseline, actual: amount, note: note, savedAt: Date()))
+        guard ready, !entryReadFailed, !deductionReadFailed, !changed, let amount, let baseline else { return }
+        persist(PayrollEntry(uid: uid, month: ym, expected: Double(baseline) / 100, actual: Double(amount) / 100,
+                             note: note, savedAt: Date(), deductions: deductions))
     }
-    private func updateSnapshot(_ current: Double) {
-        guard uid > 0, store.authenticated, loadedKey == key, let entry else { return }
-        persist(PayrollEntry(uid: uid, month: ym, expected: current, actual: entry.actual, note: entry.note, savedAt: Date()))
+    private func updateSnapshot(_ current: Int64) {
+        guard ready, let entry else { return }
+        persist(PayrollEntry(uid: uid, month: ym, expected: Double(current) / 100, actual: entry.actual,
+                             note: entry.note, savedAt: Date(), deductions: entry.deductions))
     }
     private func persist(_ value: PayrollEntry) {
         do { try PayrollDisk.save(value); entry = value; notice = "已保存到当前设备" } catch { notice = "保存失败：" + error.localizedDescription }
@@ -183,6 +211,6 @@ struct PayrollReconciliationView: View {
         var c = Calendar(identifier: .gregorian); c.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         month = c.date(byAdding: .month, value: amount, to: month) ?? month
     }
-    private func cash(_ value: Double) -> String { String(format: "¥%.2f", value) }
+    private func cash(_ value: Int64) -> String { PayrollMoney.cash(value) }
     private func line(_ title: String, _ text: String) -> some View { HStack { Text(title); Spacer(); Text(text).foregroundStyle(.secondary).monospacedDigit() } }
 }

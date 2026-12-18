@@ -211,7 +211,14 @@ struct ProfileView: View {
                 Section { HStack(spacing: 16) { Image(systemName: "person.crop.circle.fill").font(.system(size: 52)).foregroundStyle(.blue.gradient); VStack(alignment: .leading, spacing: 6) { Text(store.state["user"]["name"].string).font(.title3.bold()); Text("每一份付出，都有记录").font(.caption).foregroundStyle(.secondary) } }.padding(.vertical, 14) }
                 Section("个性化") { Picker("外观", selection: $appearance) { Text("跟随系统").tag("auto"); Text("浅色").tag("light"); Text("深色").tag("dark") }; Button { settings = true } label: { Label("薪资与考勤设置", systemImage: "slider.horizontal.3") } }
                 Section("工具") {
-                    NavigationLink { PayrollReconciliationView() } label: { Label("实发工资核对", systemImage: "banknote") }
+                    NavigationLink { PayrollReconciliationView() } label: {
+                        Label {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text("实发工资核对")
+                                Text("医社保、公积金扣款").font(.caption).foregroundStyle(.secondary)
+                            }
+                        } icon: { Image(systemName: "banknote") }
+                    }
                     NavigationLink { WidgetRemoteSettingsView() } label: { Label("小组件自动刷新", systemImage: "arrow.triangle.2.circlepath") }
                     NavigationLink { RemindersSettingsView() } label: { Label("打卡提醒", systemImage: "bell.badge") }
                 }
